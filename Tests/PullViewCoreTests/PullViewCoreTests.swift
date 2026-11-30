@@ -116,8 +116,9 @@ private func decode(created: [String], review: [String] = [], merged: [String] =
 /// Hits the real API with your gh token: `PULLVIEW_LIVE=1 swift test --filter live`.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["PULLVIEW_LIVE"] != nil))
 func liveFetch() async throws {
+    let started = ContinuousClock.now
     let sections = try await GitHubClient(token: TokenSource.resolve()).fetch()
-    print("viewer: \(sections.viewer?.login ?? "nil")")
+    print("viewer: \(sections.viewer?.login ?? "nil"), fetched in \(started.duration(to: .now).formatted(.units(allowed: [.seconds], fractionalPart: .show(length: 1))))")
     #expect(sections.viewer != nil)
     for p in sections.all {
         print("#\(p.number) \(p.repository.name): \(p.status.text) | \(p.facts.map(\.text).joined(separator: " · ")) | \(p.merge?.help ?? "")")
@@ -305,7 +306,6 @@ private func detail(_ extra: String) throws -> PRDetail {
     let query = GitHubClient.mergedSearch(days: 3, now: now)
     #expect(query.hasPrefix("is:pr is:merged author:@me"))
     #expect(query.contains("merged:>=2026-11-23T15:00:00Z"))
-    #expect(GitHubClient.query.contains("merged: search(query: $merged"))
 }
 
 @Test func mergedPRsIgnoreStaleState() throws {
@@ -337,4 +337,40 @@ private func detail(_ extra: String) throws -> PRDetail {
     #expect(sections.merged.groupedByStack().map { $0.map(\.id) } == [["S1", "S2"], ["B"]])
     #expect(sections.mergedTotal == 7)
     #expect(sections.all.map(\.id) == ["open"])
+}
+
+@Test func httpErrorsReadAsSentences() {
+    #expect(GitHubError.http(504, "<!DOCTYPE html><html>…").errorDescription == "GitHub is not responding (HTTP 504).")
+    #expect(GitHubError.http(403, #"{"message":"API rate limit exceeded for user ID 1.","documentation_url":"https://docs.github.com"}"#).errorDescription
+        == "GitHub: API rate limit exceeded for user ID 1.")
+    #expect(GitHubError.http(404, "").errorDescription == "GitHub returned HTTP 404.")
+}
+
+/// A search response holding PR ids only, as the first step of `fetch` gets it.
+private func found(_ ids: [String], total: Int? = nil, errors: String = "") -> Data {
+    let nodes = ids.map { $0.isEmpty ? "{}" : #"{"id":"\#($0)"}"# }.joined(separator: ",")
+    return Data(#"{"data":{"viewer":{"login":"me"},"search":{"totalCount":\#(total ?? ids.count),"nodes":[\#(nodes)]}}\#(errors)}"#.utf8)
+}
+
+@Test func listsAreLoadedByIDInChunksOfTen() throws {
+    let created = (1...12).map { "PR_\($0)" }
+    // PR_3 is also assigned, and one search hit is no pull request.
+    let searches = [found(created, total: 60), found(["PR_3", ""]), found([]), found(["PR_90"], errors: #","errors":[{"message":"slow"}]"#)]
+    let chunks = try GitHubClient.chunks(searches: searches)
+    #expect(chunks.map(\.count) == [10, 3])
+    #expect(chunks[1] == ["PR_11", "PR_12", "PR_90"])
+
+    // PR_12 did not resolve, and both loads report the same error.
+    let loads = chunks.map { chunk in
+        let nodes = chunk.map { $0 == "PR_12" ? "null" : pr(#","id":"\#($0)""#) }.joined(separator: ",")
+        return Data(#"{"data":{"nodes":[\#(nodes)]},"errors":[{"message":"partial"}]}"#.utf8)
+    }
+    let sections = try GitHubClient.decode(GitHubClient.combine(searches: searches, chunks: chunks, pullRequests: loads))
+    #expect(sections.created.map(\.id) == created.dropLast())
+    #expect(sections.createdTotal == 60)
+    #expect(sections.assigned.map(\.id) == ["PR_3"])
+    #expect(sections.review.isEmpty)
+    #expect(sections.merged.map(\.id) == ["PR_90"])
+    #expect(sections.viewer?.login == "me")
+    #expect(sections.warning == "slow; partial")
 }

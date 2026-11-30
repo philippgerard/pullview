@@ -106,7 +106,8 @@ final class PRStore {
         if isLoading { refreshAgain = true } else { Task { await refresh() } }
     }
 
-    /// Fetches details for listed PRs that have none or are 5 minutes old, 25 PRs per request, so hovering never waits.
+    /// Fetches details for listed PRs that have none or are 5 minutes old, 10 PRs per request, so hovering never waits.
+    /// 25 per request took 5 s, half of what GitHub allows a request.
     /// A failure keeps the old entry and the next poll retries.
     private func preloadDetails(ids: Set<PullRequest.ID>) {
         guard let token else { return }
@@ -114,7 +115,7 @@ final class PRStore {
         guard !due.isEmpty else { return }
         inFlight.formUnion(due)
         let started = generation
-        for chunk in stride(from: 0, to: due.count, by: 25).map({ Array(Array(due)[$0..<min($0 + 25, due.count)]) }) {
+        for chunk in stride(from: 0, to: due.count, by: 10).map({ Array(Array(due)[$0..<min($0 + 10, due.count)]) }) {
             Task {
                 defer { inFlight.subtract(chunk) }
                 do {

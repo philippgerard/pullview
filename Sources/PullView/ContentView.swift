@@ -106,7 +106,9 @@ struct ContentView: View {
     private var footer: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let message = store.error ?? store.sections?.warning {
-                Label(message, systemImage: "exclamationmark.triangle.fill")
+                // After a failed fetch the list keeps the last data, so the message says how old that is.
+                let shown = store.error == nil ? nil : store.lastUpdated.map { " Showing pull requests from \($0.formatted(date: .omitted, time: .shortened))." }
+                Label(message + (shown ?? ""), systemImage: "exclamationmark.triangle.fill")
                     .symbolRenderingMode(.multicolor)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
