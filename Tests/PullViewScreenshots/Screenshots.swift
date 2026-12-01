@@ -68,7 +68,7 @@ private struct Sample {
         func stacked(_ position: Int, _ extra: [String: Any]) -> [String: Any] {
             let (number, title) = stackTitles[position - 1]
             return Self.pr(number, title, hours: 20 + Double(position), extra.merging([
-                "stack": ["id": "S_1", "size": 4, "entries": ["nodes": entries]], "stackEntry": ["position": position],
+                "stack": ["id": "S_1", "number": 4794, "size": 4, "entries": ["nodes": entries]], "stackEntry": ["position": position],
                 "headRefName": "pricing/part-\(position)", "baseRefName": position == 1 ? "main" : "pricing/part-\(position - 1)",
             ]) { a, _ in a })
         }

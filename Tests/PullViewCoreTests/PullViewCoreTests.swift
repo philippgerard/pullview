@@ -31,7 +31,7 @@ private func decode(created: [String], review: [String] = [], merged: [String] =
 @Test func decodesQueueStackAndChecks() throws {
     let sections = try decode(created: [pr("""
     ,"mergeQueueEntry":{"position":3,"state":"AWAITING_CHECKS","estimatedTimeToMerge":757,"enqueuedAt":"2026-11-26T10:42:07Z"},
-    "stack":{"id":"S_1","size":6,"entries":{"nodes":[{"position":5,"pullRequest":{"number":12,"title":"feat: x","state":"OPEN","url":"https://github.com/o/r/pull/12"}}]}},
+    "stack":{"id":"S_1","number":40,"size":6,"entries":{"nodes":[{"position":5,"pullRequest":{"number":12,"title":"feat: x","state":"OPEN","url":"https://github.com/o/r/pull/12"}}]}},
     "stackEntry":{"position":5},
     "statusCheckRollup":{"state":"FAILURE","contexts":{"nodes":[
       {"__typename":"CheckRun","name":"lint","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"https://ci/1"},
@@ -48,6 +48,7 @@ private func decode(created: [String], review: [String] = [], merged: [String] =
     #expect(p.checks.first { $0.name == "build" }?.url == nil)
     #expect(p.facts.map(\.text) == ["Approved", "2 failed", "1 running", "Stack 5/6"])
     #expect(p.stack?.id == "S_1")
+    #expect(p.stackURL?.absoluteString == "https://github.com/o/r/stack/40")
     #expect(p.merge?.text == "3 · ~12m")
     #expect(p.merge?.help == "Merge queue #3 · awaiting checks · ~12m")
     #expect(p.status.tone == .failing)
@@ -162,6 +163,29 @@ func liveFetch() async throws {
     #expect(p.status.tone == .failing)
     #expect(p.status.text == "Checks failed")
     #expect(p.facts.map(\.text) == ["Approved", "Checks failed"])
+}
+
+/// A workflow that ran twice on one commit lists its jobs twice, and GitHub's rollup state counts both runs.
+@Test func onlyTheNewestRunOfACheckCounts() throws {
+    func run(_ id: Int, _ name: String, _ conclusion: String, workflow: String = "CI") -> String {
+        #"{"__typename":"CheckRun","databaseId":\#(id),"name":"\#(name)","status":"COMPLETED","conclusion":"\#(conclusion)","detailsUrl":null,"checkSuite":{"workflowRun":{"event":"pull_request","workflow":{"name":"\#(workflow)"}}}}"#
+    }
+    let runs = [run(1, "lint", "CANCELLED"), run(2, "gate", "FAILURE"), run(3, "lint", "SUCCESS"), run(4, "gate", "SUCCESS")]
+    let rerun = try #require(try decode(created: [pr("""
+    ,"statusCheckRollup":{"state":"FAILURE","contexts":{"totalCount":4,"nodes":[\(runs.joined(separator: ","))]}}
+    """)]).created.first)
+    #expect(rerun.checkSummary == CheckSummary(passed: 2))
+    #expect(!rerun.checksFailing)
+    #expect(rerun.unfetchedCheckCount == 0)
+    #expect(rerun.status.tone == .passing)
+    #expect(rerun.facts.map(\.text) == ["Approved"])
+
+    // The same job name in another workflow is another check, and its failure stands.
+    let other = try #require(try decode(created: [pr("""
+    ,"statusCheckRollup":{"state":"FAILURE","contexts":{"totalCount":2,"nodes":[\(run(1, "lint", "FAILURE", workflow: "Nightly")),\(run(2, "lint", "SUCCESS"))]}}
+    """)]).created.first)
+    #expect(other.checkSummary == CheckSummary(failed: 1, passed: 1))
+    #expect(other.status.tone == .failing)
 }
 
 /// A minimal detail node wrapped in a response; `extra` is ",key:value,..." overriding the defaults.
@@ -285,6 +309,18 @@ private func detail(_ extra: String) throws -> PRDetail {
         member("D", stack: "T", position: 1), member("E", stack: "S", position: nil),
     ])
     #expect(sections.created.groupedByStack().map { $0.map(\.id) } == [["C", "A"], ["B"], ["D"], ["E"]])
+}
+
+/// GitHub keeps positions when PRs leave a stack, so they can exceed its size.
+@Test func stackPositionsCountAmongTheEntriesLeft() throws {
+    func left(_ position: Int, of positions: [Int]) throws -> PullRequest {
+        let entries = positions.map { #"{"position":\#($0),"pullRequest":null}"# }.joined(separator: ",")
+        return try #require(try decode(created: [pr(#"""
+        ,"stack":{"id":"S","size":\#(positions.count),"entries":{"nodes":[\#(entries)]}},"stackEntry":{"position":\#(position)}
+        """#)]).created.first)
+    }
+    #expect(try left(11, of: [10, 11]).facts.map(\.text) == ["Approved", "Stack 2/2"])
+    #expect(try left(11, of: [11]).facts.map(\.text) == ["Approved"])
 }
 
 @Test func mostUrgentPicksFailingThenMergingThenRunning() throws {

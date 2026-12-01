@@ -227,13 +227,13 @@ public struct GitHubClient: Sendable {
       baseRefName headRefName reviewDecision mergeStateStatus isMergeQueueEnabled
       autoMergeRequest { mergeMethod enabledBy { login } }
       mergeQueueEntry { position state estimatedTimeToMerge enqueuedAt }
-      stack { id size entries(first: 50) { nodes { position pullRequest { number title state url } } } }
+      stack { id number size entries(first: 50) { nodes { position pullRequest { number title state url } } } }
       stackEntry { position }
       statusCheckRollup {
         state
         contexts(first: 100) { totalCount nodes {
           __typename
-          ... on CheckRun { name status conclusion detailsUrl }
+          ... on CheckRun { databaseId name status conclusion detailsUrl checkSuite { workflowRun { event workflow { name } } } }
           ... on StatusContext { context state targetUrl }
         } }
       }

@@ -185,14 +185,20 @@ struct StackList: View {
     }
 }
 
-/// Names a stack above its member rows, styled like the menu's section headers.
+/// Names a stack above its member rows, styled like the menu's section headers. Its number links to the stack on GitHub.
 struct StackHeader: View {
     let members: [PullRequest]
 
     var body: some View {
-        HStack {
-            Text(verbatim: "Stack · \(members[0].repository.name)")
-            Spacer()
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(verbatim: "Stack")
+            if let number = members[0].stack?.number, let url = members[0].stackURL {
+                // The header's secondary style would gray the link out, so it takes the menu's readable blue.
+                Link(destination: url) { Text(verbatim: "#\(number)").monospacedDigit().foregroundStyle(Badge.Tone.waiting.color) }
+                    .help("Open the stack on GitHub")
+            }
+            Text(verbatim: "· \(members[0].repository.name)").lineLimit(1)
+            Spacer(minLength: 4)
             let size = members[0].stack?.size ?? members.count
             Text(verbatim: members.count < size ? "\(members.count) of \(size) PRs" : "\(size) PRs").monospacedDigit().foregroundStyle(.tertiary)
         }
@@ -276,7 +282,7 @@ struct PRDetails: View {
             reviews
             Divider()
             checks
-            if let stack = pr.stack {
+            if let stack = pr.stack, stack.size > 1 {
                 Divider()
                 stackSection(stack)
             }
@@ -436,7 +442,7 @@ struct PRDetails: View {
         let current = members.firstIndex { $0.pullRequest?.number == pr.number } ?? 0
         let start = max(0, min(current - 2, members.count - 5))
         return VStack(alignment: .leading, spacing: 6) {
-            sectionHeader("Stack", trailing: pr.stackEntry.map { "\($0.position) of \(stack.size)" })
+            sectionHeader("Stack", trailing: pr.stackEntry.map { "\(stack.rank($0.position)) of \(stack.size)" })
             ForEach(members[start..<min(start + 5, members.count)], id: \.self) { entry in
                 if let member = entry.pullRequest {
                     let current = member.number == pr.number
@@ -445,11 +451,11 @@ struct PRDetails: View {
                             Text(verbatim: "#\(member.number) \(member.title)")
                                 .fontWeight(current ? .semibold : .regular)
                         } icon: {
-                            Image(systemName: Self.stackSymbol(member.state, position: entry.position, current: current))
+                            Image(systemName: Self.stackSymbol(member.state, position: stack.rank(entry.position), current: current))
                         }
                         .foregroundStyle(member.state == "OPEN" ? .primary : .secondary)
                     }
-                    .accessibilityLabel("Stack \(entry.position) of \(stack.size): #\(member.number) \(member.title), \(member.state.lowercased())")
+                    .accessibilityLabel("Stack \(stack.rank(entry.position)) of \(stack.size): #\(member.number) \(member.title), \(member.state.lowercased())")
                 }
             }
         }

@@ -28,9 +28,12 @@ extension PullRequest {
         }
     }
 
-    /// GitHub's rollup covers every context, including those past the fetched page.
+    /// GitHub's rollup covers every context, including those past the fetched page, so its failure counts when no
+    /// fetched run explains it. A failure that only a superseded run explains is none.
     public var checksFailing: Bool {
-        checkSummary.failed > 0 || ["FAILURE", "ERROR"].contains(statusCheckRollup?.state)
+        if checkSummary.failed > 0 { return true }
+        let superseded = statusCheckRollup?.contexts.nodes.contains { $0.outcome == .failed } ?? false
+        return !superseded && ["FAILURE", "ERROR"].contains(statusCheckRollup?.state)
     }
 
     public var checksPending: Bool {
@@ -39,7 +42,7 @@ extension PullRequest {
 
     /// Contexts GitHub reported beyond the fetched page.
     public var unfetchedCheckCount: Int {
-        max((statusCheckRollup?.contexts.totalCount ?? 0) - checks.count, 0)
+        max((statusCheckRollup?.contexts.totalCount ?? 0) - (statusCheckRollup?.contexts.nodes.count ?? 0), 0)
     }
 
     /// Failing and running checks, failing first. Passed and skipped checks are left out.
@@ -74,7 +77,8 @@ extension PullRequest {
 
     /// Short facts for the secondary line. Passing checks are omitted; the details list them.
     public var facts: [Badge] {
-        let stackFact = stack.flatMap { s in stackEntry.map { Badge(text: "Stack \($0.position)/\(s.size)") } }
+        // A PR left alone in its stack is no longer stacked.
+        let stackFact = stack.flatMap { s in s.size > 1 ? stackEntry.map { Badge(text: "Stack \(s.rank($0.position))/\(s.size)") } : nil }
         // Review, checks and conflicts are stale after a merge.
         if mergedAt != nil { return stackFact.map { [$0] } ?? [] }
         var out: [Badge] = []

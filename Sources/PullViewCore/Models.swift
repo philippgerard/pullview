@@ -25,7 +25,12 @@ public struct PullRequest: Decodable, Identifiable, Sendable, Hashable {
     public let stackEntry: StackEntry?
     public let statusCheckRollup: CheckRollup?
 
-    public var checks: [Check] { statusCheckRollup?.contexts.nodes ?? [] }
+    public var checks: [Check] { statusCheckRollup?.latest ?? [] }
+
+    /// The stack's page, `…/owner/repo/stack/N`. Built from this PR's URL, since the API has no URL for a stack.
+    public var stackURL: URL? {
+        stack?.number.map { url.deletingLastPathComponent().deletingLastPathComponent().appending(path: "stack/\($0)") }
+    }
 }
 
 public struct Nodes<T: Decodable & Sendable & Hashable>: Decodable, Sendable, Hashable {
@@ -66,8 +71,16 @@ public struct QueueEntry: Decodable, Sendable, Hashable {
 
 public struct Stack: Decodable, Sendable, Hashable {
     public let id: String
+    /// Numbered like a PR within its repository.
+    public let number: Int?
     public let size: Int
     public let entries: Nodes<Entry>
+
+    /// A position counted among the entries. GitHub keeps positions when PRs leave a stack, so the last PR left of
+    /// 11 still reports position 11, in a stack of 1. Past the fetched page the position stays as reported.
+    public func rank(_ position: Int) -> Int {
+        entries.nodes.count == size ? entries.nodes.filter { $0.position <= position }.count : position
+    }
 
     public struct Entry: Decodable, Sendable, Hashable {
         public let position: Int
@@ -87,8 +100,24 @@ public struct StackEntry: Decodable, Sendable, Hashable {
 }
 
 public struct CheckRollup: Decodable, Sendable, Hashable {
+    /// Counts every run in `contexts`, so a superseded failure keeps it at FAILURE.
     public let state: String
+    /// Every run on the head commit. A workflow that ran twice lists its jobs twice.
     public let contexts: Nodes<Check>
+    /// The newest run of each check, as GitHub's own checks list shows them. A cancelled run does not count
+    /// once its rerun exists.
+    public let latest: [Check]
+
+    private enum Key: CodingKey { case state, contexts }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        state = try c.decode(String.self, forKey: .state)
+        contexts = try c.decode(Nodes<Check>.self, forKey: .contexts)
+        var newest: [String: Int] = [:]
+        for check in contexts.nodes { newest[check.key] = max(newest[check.key] ?? 0, check.run) }
+        latest = contexts.nodes.filter { newest[$0.key] == $0.run }
+    }
 }
 
 /// One CI signal: either a GitHub Actions/App check run or a legacy commit status.
@@ -101,9 +130,22 @@ public struct Check: Decodable, Sendable, Hashable {
     public let name: String
     public let url: URL?
     public let outcome: Outcome
+    /// Runs of one check share a key: the workflow, its trigger and the job name, as GitHub lists them.
+    let key: String
+    /// The check run's database ID, which grows with each run. 0 for a commit status, which has one per context.
+    let run: Int
 
     private enum Key: String, CodingKey {
-        case __typename, name, status, conclusion, detailsUrl, context, state, targetUrl
+        case __typename, name, status, conclusion, detailsUrl, context, state, targetUrl, databaseId, checkSuite
+    }
+
+    private struct Suite: Decodable {
+        let workflowRun: Run?
+        struct Run: Decodable {
+            let event: String?
+            let workflow: Workflow?
+        }
+        struct Workflow: Decodable { let name: String }
     }
 
     public init(from decoder: Decoder) throws {
@@ -113,10 +155,15 @@ public struct Check: Decodable, Sendable, Hashable {
             url = try c.decodeIfPresent(String.self, forKey: .detailsUrl).flatMap(URL.init(string:))
             outcome = Self.outcome(status: try c.decode(String.self, forKey: .status),
                                    conclusion: try c.decodeIfPresent(String.self, forKey: .conclusion))
+            run = try c.decodeIfPresent(Int.self, forKey: .databaseId) ?? 0
+            let workflow = try c.decodeIfPresent(Suite.self, forKey: .checkSuite)?.workflowRun
+            key = "\(workflow?.workflow?.name ?? "")\n\(workflow?.event ?? "")\n\(name)"
         } else {
             name = try c.decode(String.self, forKey: .context)
             url = try c.decodeIfPresent(String.self, forKey: .targetUrl).flatMap(URL.init(string:))
             outcome = Self.outcome(statusState: try c.decode(String.self, forKey: .state))
+            run = 0
+            key = "status\n\(name)"
         }
     }
 

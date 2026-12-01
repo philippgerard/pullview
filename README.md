@@ -12,6 +12,7 @@ Hovering a row shows a chevron that lists its failing and running checks, the br
 </picture>
 
 PRs in a GitHub stack share one row, which opens the stack in merge order.
+The stack's number in that list links to the stack on GitHub.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/stack-dark.png">
