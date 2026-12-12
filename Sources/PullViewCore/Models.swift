@@ -186,13 +186,13 @@ public struct Check: Decodable, Sendable, Hashable {
 }
 
 public struct Sections: Decodable, Sendable, Hashable {
-    public let created: [PullRequest]
-    public let assigned: [PullRequest]
-    public let review: [PullRequest]
+    public private(set) var created: [PullRequest]
+    public private(set) var assigned: [PullRequest]
+    public private(set) var review: [PullRequest]
     /// The viewer's PRs merged in the chosen window, newest merge first. Not part of `all`.
-    public let merged: [PullRequest]
+    public private(set) var merged: [PullRequest]
     /// Search match counts; above the list length when a section is capped.
-    public let createdTotal: Int, assignedTotal: Int, reviewTotal: Int, mergedTotal: Int
+    public private(set) var createdTotal: Int, assignedTotal: Int, reviewTotal: Int, mergedTotal: Int
     /// GraphQL errors that came back next to usable data, e.g. one org blocking the token.
     public internal(set) var warning: String?
     /// The account the token belongs to.
@@ -217,4 +217,24 @@ public struct Sections: Decodable, Sendable, Hashable {
     }
 
     public var all: [PullRequest] { created + assigned + review }
+
+    /// The repositories of the listed PRs, merged ones included, in order of first appearance.
+    public var repositories: [String] {
+        var seen = Set<String>()
+        return (all + merged).map(\.repository.nameWithOwner).filter { seen.insert($0).inserted }
+    }
+
+    /// The lists without the PRs `keep` rejects. A total that counted rejected PRs falls back to the PRs left.
+    public func filter(_ keep: (PullRequest) -> Bool) -> Sections {
+        var copy = self
+        func kept(_ prs: [PullRequest], _ total: Int) -> ([PullRequest], Int) {
+            let left = prs.filter(keep)
+            return (left, left.count == prs.count ? total : left.count)
+        }
+        (copy.created, copy.createdTotal) = kept(created, createdTotal)
+        (copy.assigned, copy.assignedTotal) = kept(assigned, assignedTotal)
+        (copy.review, copy.reviewTotal) = kept(review, reviewTotal)
+        (copy.merged, copy.mergedTotal) = kept(merged, mergedTotal)
+        return copy
+    }
 }

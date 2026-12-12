@@ -410,3 +410,82 @@ private func found(_ ids: [String], total: Int? = nil, errors: String = "") -> D
     #expect(sections.viewer?.login == "me")
     #expect(sections.warning == "slow; partial")
 }
+
+@Test func filteringByRepositoryKeepsTotalsOnlyWhereNothingWasDropped() throws {
+    let sections = try decode(created: [pr(#","id":"A""#), pr(#","id":"B","repository":{"nameWithOwner":"o/other"}"#)],
+                              review: [pr(#","id":"C""#)], merged: [pr(#","id":"D","mergedAt":"2026-11-26T12:00:00Z","repository":{"nameWithOwner":"o/third"}"#)],
+                              mergedTotal: 80)
+    #expect(sections.repositories == ["o/r", "o/other", "o/third"])
+    let one = sections.filter { $0.repository.nameWithOwner == "o/r" }
+    #expect(one.created.map(\.id) == ["A"])
+    #expect(one.createdTotal == 1)
+    #expect(one.review.map(\.id) == ["C"])
+    #expect(one.merged.isEmpty)
+    #expect(one.mergedTotal == 0)
+    #expect(sections.filter { _ in true }.mergedTotal == 80)
+}
+
+private func repo(permission: String = "WRITE", autoMerge: Bool = true) throws -> PRDetail {
+    try detail(#","repository":{"viewerPermission":"\#(permission)","viewerDefaultMergeMethod":"SQUASH","mergeCommitAllowed":true,"squashMergeAllowed":true,"rebaseMergeAllowed":false,"autoMergeAllowed":\#(autoMerge)}"#)
+}
+
+private func one(_ extra: String) throws -> PullRequest {
+    try #require(try decode(created: [pr(extra)]).created.first)
+}
+
+@Test func mergeOfferFollowsTheMergeBox() throws {
+    let queue = #","isMergeQueueEnabled":true"#, plain = #","isMergeQueueEnabled":false"#
+    // A merge queue takes the PR whenever it is ready and sets the method itself.
+    let ready = try #require(try one(queue + #","mergeStateStatus":"BLOCKED""#).mergeOffer(repo()))
+    #expect(ready.action == .whenReady)
+    #expect(ready.queue && ready.methods.isEmpty && ready.count == 1)
+    #expect(try one(queue + #","mergeQueueEntry":{"position":1,"state":"QUEUED","estimatedTimeToMerge":null,"enqueuedAt":"2026-11-26T10:42:07Z"}"#).mergeOffer(repo())?.action == .dequeue)
+    #expect(try one(queue + #","autoMergeRequest":{"mergeMethod":"MERGE","enabledBy":null}"#).mergeOffer(repo())?.action == .cancelWhenReady)
+
+    // Without a queue: merge when clean, auto-merge when blocked and allowed, with the viewer's method first.
+    let now = try #require(try one(plain).mergeOffer(repo()))
+    #expect(now.action == .merge)
+    #expect(now.methods == [.merge, .squash])
+    #expect(now.defaultMethod == .squash)
+    #expect(try one(plain + #","mergeStateStatus":"BLOCKED""#).mergeOffer(repo())?.action == .whenReady)
+    #expect(try one(plain + #","mergeStateStatus":"BLOCKED""#).mergeOffer(repo(autoMerge: false)) == nil)
+
+    // Nothing to offer: no write access, a draft, conflicts, already merged, or details without the repository.
+    #expect(try one(plain).mergeOffer(repo(permission: "READ")) == nil)
+    #expect(try one(plain + #","isDraft":true"#).mergeOffer(repo()) == nil)
+    #expect(try one(plain + #","mergeStateStatus":"DIRTY""#).mergeOffer(repo()) == nil)
+    #expect(try one(plain + #","mergedAt":"2026-11-26T12:00:00Z""#).mergeOffer(repo()) == nil)
+    #expect(try one(plain).mergeOffer(detail("")) == nil)
+}
+
+@Test func stackOfferCoversTheUnmergedPRsBelow() throws {
+    func stacked(_ position: Int, _ states: [String]) throws -> PullRequest {
+        let entries = states.enumerated().map {
+            #"{"position":\#($0.offset + 1),"pullRequest":{"number":\#($0.offset + 1),"title":"t","state":"\#($0.element)","url":"https://github.com/o/r/pull/1"}}"#
+        }.joined(separator: ",")
+        return try one(#"""
+        ,"mergeStateStatus":"BLOCKED","stack":{"id":"S","size":\#(states.count),"entries":{"nodes":[\#(entries)]}},"stackEntry":{"position":\#(position)}
+        """#)
+    }
+    let third = try #require(try stacked(3, ["MERGED", "OPEN", "OPEN", "OPEN"]).mergeOffer(repo()))
+    #expect(third.action == .whenReady)
+    #expect(third.stacked && third.count == 2)
+    #expect(try stacked(2, ["MERGED", "OPEN", "OPEN"]).mergeOffer(repo())?.count == 1)
+    #expect(try stacked(3, ["OPEN", "CLOSED", "OPEN"]).mergeOffer(repo()) == nil)
+
+    #expect(GitHubClient.input("PR_1", method: .squash, includeStack: true) as NSDictionary
+            == ["pullRequestId": "PR_1", "mergeMethod": "SQUASH", "includeStack": true] as NSDictionary)
+    #expect(GitHubClient.input("PR_1") as NSDictionary == ["pullRequestId": "PR_1"] as NSDictionary)
+}
+
+@Test func stackMergeAnswers() throws {
+    func answer(_ code: Int, _ json: String) throws -> (status: String, message: String?, uuid: String?) {
+        try GitHubClient.stackAnswer(code, Data(json.utf8))
+    }
+    #expect(try answer(202, #"{"status":"pending","details":{"uuid":"u-1"}}"#).uuid == "u-1")
+    #expect(try answer(200, #"{"status":"merged","details":{"sha":"abc"}}"#).status == "merged")
+    #expect(try answer(200, #"{"status":"failed","details":{"message":"Checks failed"}}"#).message == "Checks failed")
+    #expect(throws: GitHubError.graphQL("Not mergeable")) { try answer(400, #"{"status":"failed","details":{"message":"Not mergeable"}}"#) }
+    #expect(throws: GitHubError.graphQL("Stack merging is not available for this repository or token.")) { try answer(404, #"{"message":"Not Found"}"#) }
+    #expect(throws: GitHubError.unauthorized) { try answer(401, "") }
+}

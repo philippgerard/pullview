@@ -111,11 +111,13 @@ struct PRRow: View {
     private var secondaryLine: Text {
         var parts: [Text]
         if members.isEmpty {
-            parts = [Text(verbatim: showRepo ? "\(pr.repository.name) #\(pr.number)" : "#\(pr.number)")]
+            // With several repositories the name is what the eye scans for, so it is set heavier than the facts.
+            parts = showRepo ? [Text(verbatim: pr.repository.name).fontWeight(.semibold) + Text(verbatim: " #\(pr.number)")]
+                : [Text(verbatim: "#\(pr.number)")]
             if showAuthor, let author = pr.author { parts.append(Text(verbatim: author.login)) }
             parts += pr.facts.filter { showStack || !$0.text.hasPrefix("Stack ") }.map { Text($0.text).foregroundStyle($0.tone.style) }
         } else {
-            parts = showRepo ? [Text(verbatim: pr.repository.name)] : []
+            parts = showRepo ? [Text(verbatim: pr.repository.name).fontWeight(.semibold)] : []
             parts.append(Text(verbatim: "Stack of \(stackSize)"))
             // The failing tone covers failed checks, conflicts, changes requested and an unmergeable queue entry.
             for (tone, word) in [(Badge.Tone.failing, "blocked"), (.running, "running"), (.merging, "merging")] where pr.mergedAt == nil {
@@ -285,6 +287,10 @@ struct PRDetails: View {
             if let stack = pr.stack, stack.size > 1 {
                 Divider()
                 stackSection(stack)
+            }
+            if let detail, let offer = pr.mergeOffer(detail) {
+                Divider()
+                MergeControls(pr: pr, offer: offer, store: store)
             }
         }
         .font(.subheadline)
@@ -506,5 +512,122 @@ private struct LinkRow<Content: View>: View {
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(url == nil ? [] : .isLink)
             .accessibilityAction { if let url { openURL(url) } }
+    }
+}
+
+/// The merge action at the foot of the details. Merging asks once more, in place: an alert would take the
+/// key window and close the menu. Cancelling a pending merge runs at once, since it can be redone.
+private struct MergeControls: View {
+    let pr: PullRequest
+    let offer: MergeOffer
+    let store: PRStore
+    @State private var confirming = false
+    @State private var method: MergeMethod?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            switch store.merges[pr.id] {
+            case .running:
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(progress).foregroundStyle(.secondary)
+                }
+            case let .done(result):
+                Label(Self.outcome(result), systemImage: "checkmark.circle.fill").foregroundStyle(Badge.Tone.passing.style)
+            case let state:
+                if case let .failed(message) = state {
+                    Label(message, systemImage: "exclamationmark.triangle.fill")
+                        .symbolRenderingMode(.multicolor)
+                        .lineLimit(4)
+                        .textSelection(.enabled)
+                }
+                if confirming { confirmation } else { start }
+            }
+        }
+        .lineLimit(nil)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: offer) { confirming = false } // a poll changed what can be done
+    }
+
+    private var start: some View {
+        Button(merges ? title + "…" : title) {
+            store.clearMerge(pr.id)
+            if merges { confirming = true } else { store.perform(offer, on: pr, method: nil) }
+        }
+        .controlSize(.small)
+    }
+
+    private var confirmation: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(question).fixedSize(horizontal: false, vertical: true)
+            if offer.methods.count > 1 {
+                Picker("Merge method", selection: Binding(get: { method ?? offer.defaultMethod }, set: { method = $0 })) {
+                    ForEach(offer.methods, id: \.self) { Text(Self.name($0)).tag(Optional($0)) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { confirming = false }
+                Button(title) {
+                    confirming = false
+                    store.perform(offer, on: pr, method: offer.methods.isEmpty ? nil : method ?? offer.defaultMethod)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .controlSize(.small)
+        }
+    }
+
+    /// Merging and arming a merge ask first; taking a PR back out does not.
+    private var merges: Bool { offer.action == .merge || offer.action == .whenReady }
+
+    private var covered: String { offer.count > 1 ? "\(offer.count) Pull Requests" : "Pull Request" }
+
+    private var title: String {
+        switch offer.action {
+        case .merge: "Merge \(covered)"
+        case .whenReady: offer.count > 1 ? "Merge \(covered) When Ready" : offer.queue ? "Merge When Ready" : "Enable Auto-Merge"
+        case .cancelWhenReady: offer.queue ? "Cancel Merge When Ready" : "Disable Auto-Merge"
+        case .dequeue: "Remove from Merge Queue"
+        }
+    }
+
+    private var question: String {
+        let below = offer.count - 1
+        let what = below == 0 ? "#\(pr.number)" : "#\(pr.number) and the \(below == 1 ? "pull request" : "\(below) pull requests") below it in the stack"
+        let single = offer.methods.count == 1 ? " with \(Self.name(offer.methods[0]).lowercased())" : ""
+        return offer.action == .merge ? "Merge \(what)\(single) now?"
+            : offer.queue ? "Add \(what) to the merge queue as soon as the requirements are met?"
+            : "Merge \(what)\(single) as soon as the requirements are met?"
+    }
+
+    private var progress: String {
+        switch offer.action {
+        case .merge: "Merging…"
+        case .whenReady: "Setting up…"
+        case .cancelWhenReady: "Cancelling…"
+        case .dequeue: "Removing…"
+        }
+    }
+
+    private static func name(_ method: MergeMethod) -> String {
+        switch method {
+        case .merge: "Merge commit"
+        case .squash: "Squash"
+        case .rebase: "Rebase"
+        }
+    }
+
+    private static func outcome(_ result: MergeResult) -> String {
+        switch result {
+        case .merged: "Merged"
+        case .queued: "Added to the merge queue"
+        case .whenReady: "Will merge when ready"
+        case .cancelled: "Cancelled"
+        case .dequeued: "Removed from the merge queue"
+        case .started: "Merge started. GitHub is still working on it."
+        }
     }
 }

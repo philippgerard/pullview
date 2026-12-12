@@ -137,6 +137,8 @@ private struct Sample {
             ]],
             "reviewThreads": ["nodes": [["isResolved": false], ["isResolved": false], ["isResolved": true]]],
             "viewerLatestReview": NSNull(), "timelineItems": ["nodes": [] as [Any]],
+            "repository": ["viewerPermission": "WRITE", "viewerDefaultMergeMethod": "SQUASH", "mergeCommitAllowed": true,
+                           "squashMergeAllowed": true, "rebaseMergeAllowed": false, "autoMergeAllowed": true],
             "statusCheckRollup": ["contexts": ["nodes": [
                 ["name": "unit (node 22)", "isRequired": true], ["name": "e2e / checkout", "isRequired": true], ["name": "bundle size", "isRequired": false],
             ]]],

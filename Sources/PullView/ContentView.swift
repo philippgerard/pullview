@@ -9,6 +9,11 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // Only with PRs from 2 or more repositories. One repository needs no filter.
+            if let repositories = store.sections?.repositories, repositories.count > 1 {
+                RepositoryFilter(repositories: repositories, store: store)
+                    .onHover { if $0 { hover.close() } }
+            }
             ScrollView {
                 list
                     .padding(8)
@@ -35,7 +40,7 @@ struct ContentView: View {
     @ViewBuilder private var list: some View {
         // Not lazy: a lazy stack reports estimated heights, which left the window a few points off the list.
         VStack(alignment: .leading, spacing: 0) {
-            if let sections = store.sections {
+            if let sections = store.shown {
                 if sections.all.isEmpty {
                     Text("No Open Pull Requests")
                         .foregroundStyle(.secondary)
@@ -78,8 +83,8 @@ struct ContentView: View {
     /// A submenu-style item. With no merged PRs it is dimmed and opens nothing, like a disabled item with an empty submenu.
     private var mergedItem: some View {
         let key = "Recently Merged"
-        let merged = store.sections?.merged ?? []
-        let total = store.sections?.mergedTotal ?? 0
+        let merged = store.shown?.merged ?? []
+        let total = store.shown?.mergedTotal ?? 0
         return Button { hover.open(key) } label: {
             Text("Recently Merged")
             Spacer()
@@ -140,6 +145,71 @@ struct ContentView: View {
             .keyboardShortcut("q")
         }
         .buttonStyle(MenuItemStyle())
+    }
+}
+
+/// One chip per repository above the list, and "All". The choice narrows every section and Recently Merged;
+/// the menu bar keeps counting all repositories, so a filter never hides that something needs attention.
+private struct RepositoryFilter: View {
+    let repositories: [String]
+    let store: PRStore
+
+    var body: some View {
+        // Distinct open PRs, as the menu bar counts them. A repository with only merged PRs shows no count.
+        let open = Dictionary(grouping: Set(store.sections?.all ?? []), by: \.repository.nameWithOwner).mapValues(\.count)
+        // "owner/name" only where two owners share a name.
+        let short = Dictionary(grouping: repositories) { $0.split(separator: "/").last.map(String.init) ?? $0 }
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                chip("All", count: store.openCount, repository: nil)
+                ForEach(repositories, id: \.self) { repository in
+                    let name = repository.split(separator: "/").last.map(String.init) ?? repository
+                    chip((short[name]?.count ?? 0) > 1 ? repository : name, count: open[repository] ?? 0, repository: repository)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+        .padding(.top, 12)
+        .padding(.bottom, 2)
+    }
+
+    private func chip(_ title: String, count: Int, repository: String?) -> some View {
+        let selected = store.activeFilter == repository
+        return Button { store.filter(by: repository) } label: {
+            HStack(spacing: 4) {
+                Text(verbatim: title)
+                if count > 0 { Text(verbatim: "\(count)").monospacedDigit().foregroundStyle(.secondary) }
+            }
+        }
+        .buttonStyle(ChipStyle(selected: selected))
+        .help(repository ?? "All repositories")
+        .accessibilityLabel(repository.map { "Show only \($0), \(count) open" } ?? "Show all repositories, \(count) open")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// Selected like a menu item: accent fill, white text.
+    private struct ChipStyle: ButtonStyle {
+        let selected: Bool
+
+        func makeBody(configuration: Configuration) -> some View { Chip(configuration: configuration, selected: selected) }
+
+        private struct Chip: View {
+            let configuration: Configuration
+            let selected: Bool
+            @State private var hovering = false
+
+            var body: some View {
+                configuration.label
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .foregroundStyle(selected ? AnyShapeStyle(Color(nsColor: .selectedMenuItemTextColor)) : AnyShapeStyle(.primary))
+                    .background(selected ? AnyShapeStyle(Color(nsColor: .selectedContentBackgroundColor))
+                                : AnyShapeStyle(.fill.opacity(hovering || configuration.isPressed ? 1 : 0.5)), in: Capsule())
+                    .contentShape(Capsule())
+                    .onHover { hovering = $0 }
+            }
+        }
     }
 }
 

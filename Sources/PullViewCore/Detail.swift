@@ -13,6 +13,30 @@ public struct PRDetail: Decodable, Sendable, Hashable {
     public let viewerLatestReview: ViewerReview?
     public let timelineItems: Nodes<RequestEvent>
     public let statusCheckRollup: Rollup?
+    /// What the viewer may merge and how. Nil when GitHub leaves it out.
+    public let repository: Repo?
+
+    public struct Repo: Decodable, Sendable, Hashable {
+        /// READ, TRIAGE, WRITE, MAINTAIN or ADMIN.
+        public let viewerPermission: String?
+        /// The method the viewer used last in this repository, else its default.
+        public let viewerDefaultMergeMethod: String
+        public let mergeCommitAllowed: Bool
+        public let squashMergeAllowed: Bool
+        public let rebaseMergeAllowed: Bool
+        public let autoMergeAllowed: Bool
+
+        public var canMerge: Bool { ["WRITE", "MAINTAIN", "ADMIN"].contains(viewerPermission) }
+
+        /// The allowed methods, as GitHub's merge button lists them.
+        public var methods: [MergeMethod] {
+            zip(MergeMethod.allCases, [mergeCommitAllowed, squashMergeAllowed, rebaseMergeAllowed]).filter(\.1).map(\.0)
+        }
+
+        public var defaultMethod: MergeMethod? {
+            MergeMethod(rawValue: viewerDefaultMergeMethod).flatMap { methods.contains($0) ? $0 : nil } ?? methods.first
+        }
+    }
 
     public struct Count: Decodable, Sendable, Hashable { public let totalCount: Int }
     public struct Name: Decodable, Sendable, Hashable { public let name: String }

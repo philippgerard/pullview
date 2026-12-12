@@ -5,6 +5,7 @@
 A macOS menu bar app that lists your open GitHub pull requests in 3 sections: Your Pull Requests, Assigned to You, and Waiting for Your Review.
 Each PR shows its review decision, CI checks, merge queue position and ETA, auto-merge or "merge when ready", native GitHub stack position, and conflicts.
 Hovering a row shows a chevron that lists its failing and running checks, the branch, and the PRs in its stack.
+With PRs from several repositories, chips above the list narrow it to one, and Settings > Repositories hides the ones you never want to see.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/details-dark.png">
@@ -13,6 +14,9 @@ Hovering a row shows a chevron that lists its failing and running checks, the br
 
 PRs in a GitHub stack share one row, which opens the stack in merge order.
 The stack's number in that list links to the stack on GitHub.
+
+A PR's details end with the merge action GitHub would offer: merge, merge when ready, auto-merge, or taking the PR back out of the queue.
+In a stack the action covers that PR and the unmerged ones below it, so you choose how far up the stack to merge.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/stack-dark.png">

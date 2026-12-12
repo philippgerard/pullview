@@ -98,7 +98,8 @@ public struct GitHubClient: Sendable {
     }
 
     /// A gateway error or a dropped connection is usually over a moment later, so the request runs up to 3 times.
-    private func post(_ body: Data) async throws -> Data {
+    /// A mutation runs once: a retry after a lost answer would merge or enqueue a second time.
+    func post(_ body: Data, retry: Bool = true) async throws -> Data {
         var request = URLRequest(url: URL(string: "https://api.github.com/graphql")!)
         request.httpMethod = "POST"
         request.timeoutInterval = 20
@@ -106,7 +107,7 @@ public struct GitHubClient: Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
 
-        for pause in [1, 3, nil] as [Int?] {
+        for pause in (retry ? [1, 3, nil] : [nil]) as [Int?] {
             do {
                 let (data, response) = try await URLSession.shared.data(for: request)
                 let code = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -122,7 +123,7 @@ public struct GitHubClient: Sendable {
     }
 
     /// A response's `data` and its error messages. GraphQL can return both.
-    private static func object(_ response: Data) throws -> (data: [String: Any], errors: [String]) {
+    static func object(_ response: Data) throws -> (data: [String: Any], errors: [String]) {
         let root = try JSONSerialization.jsonObject(with: response) as? [String: Any]
         let errors = (root?["errors"] as? [[String: Any]])?.compactMap { $0["message"] as? String } ?? []
         guard let data = root?["data"] as? [String: Any] else {
@@ -255,5 +256,6 @@ public struct GitHubClient: Sendable {
       statusCheckRollup { contexts(first: 100) { nodes { __typename
         ... on CheckRun { name isRequired(pullRequestId: $id) }
         ... on StatusContext { name: context isRequired(pullRequestId: $id) } } } }
+      repository { viewerPermission viewerDefaultMergeMethod mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed }
     """
 }

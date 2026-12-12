@@ -8,6 +8,8 @@ struct SettingsView: View {
         TabView {
             GeneralSettings(store: store)
                 .tabItem { Label("General", systemImage: "gearshape") }
+            RepositorySettings(store: store)
+                .tabItem { Label("Repositories", systemImage: "folder") }
             AccountSettings(store: store)
                 .tabItem { Label("Account", systemImage: "person.crop.circle") }
             AboutSettings()
@@ -70,6 +72,44 @@ private struct GeneralSettings: View {
                 loginError = error.localizedDescription // e.g. running outside an app bundle
             }
             loginStatus = SMAppService.mainApp.status
+        }
+    }
+}
+
+private struct RepositorySettings: View {
+    let store: PRStore
+
+    var body: some View {
+        let repositories = store.knownRepositories
+        Form {
+            LabeledContent("Show Pull Requests From:") {
+                VStack(alignment: .leading, spacing: 8) {
+                    if repositories.isEmpty {
+                        Text(store.isLoading ? "Loading…" : "No repositories yet").foregroundStyle(.secondary)
+                    } else if repositories.count <= 10 {
+                        toggles(repositories)
+                    } else {
+                        // Scrolls past 10 repositories, so the window stays a settings pane. A scroll view has no
+                        // text baseline, so the label is told where the first row's is.
+                        ScrollView { toggles(repositories).frame(maxWidth: .infinity, alignment: .leading) }
+                            .frame(height: 240)
+                            .alignmentGuide(.firstTextBaseline) { $0[.top] + 13 }
+                    }
+                    Text("An unchecked repository is left out of the menu and the menu bar count. A repository is listed once one of your pull requests is in it.")
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .formStyle(.columns)
+        .padding(20)
+    }
+
+    private func toggles(_ repositories: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(repositories, id: \.self) { repository in
+                Toggle(repository, isOn: Binding(get: { !store.hidden.contains(repository) }, set: { store.setHidden(repository, !$0) }))
+            }
         }
     }
 }

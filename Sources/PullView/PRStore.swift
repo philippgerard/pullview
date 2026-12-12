@@ -11,8 +11,21 @@ enum TokenMode: String {
 final class PRStore {
     static let intervalKey = "refreshInterval"
     static let mergedDaysKey = "recentlyMergedDays"
+    static let hiddenKey = "hiddenRepositories"
+    static let filterKey = "repositoryFilter"
 
+    /// A merge action under way or just ended, per PR.
+    enum MergeState: Equatable { case running, done(MergeResult), failed(String) }
+
+    /// The fetched lists without the hidden repositories. The menu bar counts these.
     private(set) var sections: Sections?
+    /// As fetched, so unhiding a repository needs no request.
+    private var fetched: Sections?
+    /// Repositories left out of the menu and the count, as "owner/name".
+    private(set) var hidden = Set(UserDefaults.standard.stringArray(forKey: hiddenKey) ?? [])
+    /// The repository the menu is narrowed to. Kept across launches.
+    private(set) var repositoryFilter = UserDefaults.standard.string(forKey: filterKey)
+    private(set) var merges: [PullRequest.ID: MergeState] = [:]
     private(set) var error: String?
     private(set) var lastUpdated: Date?
     private(set) var isLoading = false
@@ -45,6 +58,31 @@ final class PRStore {
         return (1...7).contains(value) ? value : 3
     }
 
+    /// The filter while its repository has PRs listed. Without any, the menu would be empty with no chip to leave it.
+    var activeFilter: String? { repositoryFilter.flatMap { (sections?.repositories ?? []).contains($0) ? $0 : nil } }
+
+    /// What the menu lists: `sections`, narrowed to the chosen repository.
+    var shown: Sections? {
+        guard let sections, let repository = activeFilter else { return sections }
+        return sections.filter { $0.repository.nameWithOwner == repository }
+    }
+
+    /// Every repository the Settings list offers: the fetched ones and the hidden ones, which no longer arrive.
+    var knownRepositories: [String] {
+        Set(fetched?.repositories ?? []).union(hidden).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    func filter(by repository: String?) {
+        repositoryFilter = repository
+        UserDefaults.standard.set(repository, forKey: Self.filterKey)
+    }
+
+    func setHidden(_ repository: String, _ isHidden: Bool) {
+        if isHidden { hidden.insert(repository) } else { hidden.remove(repository) }
+        UserDefaults.standard.set(hidden.sorted(), forKey: Self.hiddenKey)
+        sections = fetched?.filter { !hidden.contains($0.repository.nameWithOwner) }
+    }
+
     /// Distinct PRs across all sections, for the menu bar count.
     var openCount: Int { Set(sections?.all.map(\.id) ?? []).count }
     var hasFailingOwnPR: Bool { sections?.created.contains(where: \.checksFailing) ?? false }
@@ -69,7 +107,8 @@ final class PRStore {
             let result = try await GitHubClient(token: token).fetch(mergedDays: mergedDays)
             if started == generation {
                 self.token = token
-                sections = result
+                fetched = result
+                sections = result.filter { !hidden.contains($0.repository.nameWithOwner) }
                 lastUpdated = .now
                 let listed = Set((result.all + result.merged).map(\.id))
                 details = details.filter { listed.contains($0.key) }
@@ -95,6 +134,7 @@ final class PRStore {
         generation += 1
         token = nil
         sections = nil
+        fetched = nil
         error = nil
         details = [:]
         failed = []
@@ -104,6 +144,30 @@ final class PRStore {
     /// Fetches now, or once more after the fetch in flight, which used the old settings.
     func refetch() {
         if isLoading { refreshAgain = true } else { Task { await refresh() } }
+    }
+
+    /// Runs a merge action, then refetches so the row and its details show the new state.
+    func perform(_ offer: MergeOffer, on pr: PullRequest, method: MergeMethod?) {
+        guard merges[pr.id] != .running else { return }
+        merges[pr.id] = .running
+        Task {
+            do {
+                let token = try await currentToken()
+                merges[pr.id] = .done(try await GitHubClient(token: token).perform(offer, on: pr, method: method))
+                // What the viewer may do next changed with it.
+                if let detail = details[pr.id]?.detail { details[pr.id] = (detail, .distantPast) }
+                // A fetch already in flight may predate the action.
+                while isLoading { try? await Task.sleep(for: .milliseconds(100)) }
+                await refresh()
+                merges[pr.id] = nil
+            } catch {
+                merges[pr.id] = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    func clearMerge(_ id: PullRequest.ID) {
+        if merges[id] != .running { merges[id] = nil }
     }
 
     /// Fetches details for listed PRs that have none or are 5 minutes old, 10 PRs per request, so hovering never waits.
